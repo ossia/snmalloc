@@ -5,6 +5,22 @@
 namespace snmalloc
 {
   /**
+   * Whether a PAL can reserve address space inaccessible, and make parts of
+   * it accessible later (`SNMALLOC_PAGEMAP_COMMIT_ON_DEMAND`).
+   */
+  template<typename PAL, typename = void>
+  struct pal_has_reserve_inaccessible : stl::false_type
+  {};
+
+  template<typename PAL>
+  struct pal_has_reserve_inaccessible<
+    PAL,
+    stl::void_t<
+      decltype(PAL::reserve_inaccessible(size_t(0))),
+      decltype(PAL::make_accessible(nullptr, size_t(0)))>> : stl::true_type
+  {};
+
+  /**
    * Simple pagemap that for each GRANULARITY_BITS of the address range
    * stores a T.
    */
@@ -49,6 +65,145 @@ namespace snmalloc
     address_t base{0};
     size_t size{0};
 
+    /**
+     * Whether the pagemap of the whole address space is committed only where
+     * memory has been registered (SNMALLOC_PAGEMAP_COMMIT_ON_DEMAND).
+     *
+     * By default it is reserved readable and writable, and the kernel
+     * provides zero pages on demand.  A process that calls
+     * mlockall(MCL_CURRENT) without MCL_ONFAULT (jack1 clients do) then
+     * faults in all of it: 256 GiB on x86-64.  On demand, the pagemap is
+     * reserved inaccessible, `register_range` makes its pages accessible,
+     * and a lookup of an address whose pagemap page is not accessible (a
+     * pointer from another allocator, for instance) returns the default
+     * entry instead of reading it.
+     */
+#ifdef SNMALLOC_PAGEMAP_COMMIT_ON_DEMAND
+    static constexpr bool commit_on_demand =
+      !has_bounds && pal_supports<LazyCommit, PAL>;
+#else
+    static constexpr bool commit_on_demand = false;
+#endif
+    static_assert(
+      !commit_on_demand || pal_has_reserve_inaccessible<PAL>::value,
+      "SNMALLOC_PAGEMAP_COMMIT_ON_DEMAND needs a PAL with "
+      "reserve_inaccessible and make_accessible (the POSIX PALs)");
+    static_assert(
+      !commit_on_demand || PAL::address_bits < bits::BITS,
+      "SNMALLOC_PAGEMAP_COMMIT_ON_DEMAND needs a 64-bit platform");
+
+    /**
+     * Granularity at which the pagemap is committed or made accessible.
+     * With `commit_on_demand`, the PAL's page, which `make_accessible`
+     * requires; it can be larger than the kernel's page.
+     */
+    static constexpr size_t PAGEMAP_PAGE_SIZE =
+      commit_on_demand ? PAL::page_size : OS_PAGE_SIZE;
+    static constexpr size_t BITMAP_WORD_BITS = sizeof(size_t) * 8;
+
+    /**
+     * With `commit_on_demand`: one bit per page of the pagemap, starting at
+     * `accessible_base`, set once the page is accessible.
+     *
+     * `init` stores it last, with release ordering, after `body` and
+     * `accessible_base`.  A lookup loads it first, with acquire ordering;
+     * nullptr means that the pagemap is not (completely) initialised, and
+     * the lookup returns the default entry without reading `body`.
+     */
+    stl::Atomic<stl::Atomic<size_t>*> accessible{nullptr};
+    address_t accessible_base{0};
+
+    SNMALLOC_FAST_PATH static bool
+    is_accessible(stl::Atomic<size_t>* bitmap, size_t page)
+    {
+      return ((bitmap[page / BITMAP_WORD_BITS].load(
+                 stl::memory_order_relaxed) >>
+               (page % BITMAP_WORD_BITS)) &
+              1) != 0;
+    }
+
+    /**
+     * Allocate the bitmap for the pagemap pages [first_page, end_page).
+     */
+    static stl::Atomic<size_t>* make_bitmap(void* first_page, void* end_page)
+    {
+      size_t pages = pointer_diff(first_page, end_page) / PAGEMAP_PAGE_SIZE;
+      size_t bitmap_size = bits::align_up(
+        ((pages + BITMAP_WORD_BITS - 1) / BITMAP_WORD_BITS) * sizeof(size_t),
+        PAGEMAP_PAGE_SIZE);
+      // ASSUME: new memory is zeroed.
+      void* bitmap = PAL::reserve(bitmap_size);
+      if (
+        bitmap == nullptr ||
+        !PAL::template notify_using<NoZero>(bitmap, bitmap_size))
+      {
+        PAL::error("Failed to initialise snmalloc.");
+      }
+      return static_cast<stl::Atomic<size_t>*>(bitmap);
+    }
+
+    /**
+     * Reserve `size` bytes of inaccessible address space starting on a
+     * PAGEMAP_PAGE_SIZE boundary.  mmap only aligns to the kernel's page,
+     * which is smaller than PAL::page_size with SNMALLOC_PAGESIZE=65536 on a
+     * 4 KiB or 16 KiB kernel: reserve one more page and skip to the
+     * boundary, so that no page made accessible starts before the
+     * reservation or ends after it.
+     */
+    static void* reserve_aligned_inaccessible(size_t size)
+    {
+      size_t reserved =
+        bits::align_up(size, PAGEMAP_PAGE_SIZE) + PAGEMAP_PAGE_SIZE;
+      void* p = PAL::reserve_inaccessible(reserved);
+      if (p == nullptr)
+        return nullptr;
+      if constexpr (pal_supports<CoreDump, PAL>)
+      {
+        // Pagemap should not be in core dump except where it is non-zero.
+        PAL::notify_do_not_dump(p, reserved);
+      }
+      return pointer_align_up<PAGEMAP_PAGE_SIZE>(p);
+    }
+
+    /**
+     * Make the pagemap pages [page_start, page_end) accessible, issuing one
+     * request per run of pages that are not yet.  Concurrent callers may
+     * both make the same page accessible; that is harmless.  A page's bit is
+     * set only after it is accessible.
+     */
+    bool make_pages_accessible(
+      stl::Atomic<size_t>* bitmap, char* page_start, char* page_end)
+    {
+      size_t first =
+        (address_cast(page_start) - accessible_base) / PAGEMAP_PAGE_SIZE;
+      size_t last =
+        (address_cast(page_end) - accessible_base) / PAGEMAP_PAGE_SIZE;
+      size_t i = first;
+      while (i < last)
+      {
+        if (is_accessible(bitmap, i))
+        {
+          i++;
+          continue;
+        }
+        size_t run_end = i + 1;
+        while (run_end < last && !is_accessible(bitmap, run_end))
+          run_end++;
+
+        if (!PAL::make_accessible(
+              pointer_offset(page_start, (i - first) * PAGEMAP_PAGE_SIZE),
+              (run_end - i) * PAGEMAP_PAGE_SIZE))
+          return false;
+
+        for (size_t page = i; page < run_end; page++)
+          bitmap[page / BITMAP_WORD_BITS].fetch_or(
+            bits::one_at_bit(page % BITMAP_WORD_BITS),
+            stl::memory_order_release);
+        i = run_end;
+      }
+      return true;
+    }
+
   public:
     using EntryType = T;
 
@@ -73,10 +228,15 @@ namespace snmalloc
       auto last = &body[(p + length + bits::one_at_bit(SHIFT) - 1) >> SHIFT];
 
       // Commit OS pages associated to the range.
-      auto page_start = pointer_align_down<OS_PAGE_SIZE, char>(first);
-      auto page_end = pointer_align_up<OS_PAGE_SIZE, char>(last);
+      auto page_start = pointer_align_down<PAGEMAP_PAGE_SIZE, char>(first);
+      auto page_end = pointer_align_up<PAGEMAP_PAGE_SIZE, char>(last);
       size_t using_size = pointer_diff(page_start, page_end);
-      auto result = PAL::template notify_using<NoZero>(page_start, using_size);
+      bool result;
+      if constexpr (commit_on_demand)
+        result = make_pages_accessible(
+          accessible.load(stl::memory_order_relaxed), page_start, page_end);
+      else
+        result = PAL::template notify_using<NoZero>(page_start, using_size);
       if (!result)
       {
         // If notify_using fails, fails this call.
@@ -123,6 +283,22 @@ namespace snmalloc
         has_bounds_ == has_bounds, "Don't set SFINAE template parameter!");
       body = address;
       body_opt = address;
+
+      if constexpr (commit_on_demand)
+      {
+        // The caller's memory is all accessible.
+        auto first_page = pointer_align_down<PAGEMAP_PAGE_SIZE, char>(address);
+        auto end_page = pointer_align_up<PAGEMAP_PAGE_SIZE, char>(
+          pointer_offset(address, required_size()));
+        auto bitmap = make_bitmap(first_page, end_page);
+        size_t pages = pointer_diff(first_page, end_page) / PAGEMAP_PAGE_SIZE;
+        for (size_t page = 0; page < pages; page++)
+          bitmap[page / BITMAP_WORD_BITS].fetch_or(
+            bits::one_at_bit(page % BITMAP_WORD_BITS),
+            stl::memory_order_relaxed);
+        accessible_base = address_cast(first_page);
+        accessible.store(bitmap, stl::memory_order_release);
+      }
     }
 
     /**
@@ -210,9 +386,13 @@ namespace snmalloc
 #endif
       size_t request_size = REQUIRED_SIZE + additional_size;
 
-      auto new_body_untyped = PAL::reserve(request_size);
+      void* new_body_untyped;
+      if constexpr (commit_on_demand)
+        new_body_untyped = reserve_aligned_inaccessible(request_size);
+      else
+        new_body_untyped = PAL::reserve(request_size);
 
-      if constexpr (pal_supports<CoreDump, PAL>)
+      if constexpr (pal_supports<CoreDump, PAL> && !commit_on_demand)
       {
         // Pagemap should not be in core dump except where it is non-zero.
         PAL::notify_do_not_dump(new_body_untyped, request_size);
@@ -233,7 +413,7 @@ namespace snmalloc
         size_t offset = get_entropy64<PAL>() & (additional_size - sizeof(T));
         new_body = pointer_offset<T>(new_body_untyped, offset);
 
-        if constexpr (pal_supports<LazyCommit, PAL>)
+        if constexpr (pal_supports<LazyCommit, PAL> && !commit_on_demand)
         {
           void* start_page = pointer_align_down<OS_PAGE_SIZE>(new_body);
           void* end_page = pointer_align_up<OS_PAGE_SIZE>(
@@ -251,7 +431,7 @@ namespace snmalloc
       }
       else
       {
-        if constexpr (pal_supports<LazyCommit, PAL>)
+        if constexpr (pal_supports<LazyCommit, PAL> && !commit_on_demand)
         {
           auto result =
             PAL::notify_using_readonly(new_body_untyped, REQUIRED_SIZE);
@@ -262,13 +442,32 @@ namespace snmalloc
         }
         new_body = static_cast<T*>(new_body_untyped);
       }
-      // Ensure bottom page is committed
-      // ASSUME: new memory is zeroed.
-      auto result = PAL::template notify_using<NoZero>(
-        pointer_align_down<OS_PAGE_SIZE>(new_body), OS_PAGE_SIZE);
-      if (!result)
+      [[maybe_unused]] stl::Atomic<size_t>* bitmap = nullptr;
+      if constexpr (commit_on_demand)
       {
-        PAL::error("Failed to initialise snmalloc.");
+        auto first_page = pointer_align_down<PAGEMAP_PAGE_SIZE, char>(new_body);
+        auto end_page = pointer_align_up<PAGEMAP_PAGE_SIZE, char>(
+          pointer_offset(new_body, REQUIRED_SIZE));
+        bitmap = make_bitmap(first_page, end_page);
+        accessible_base = address_cast(first_page);
+
+        // Ensure bottom page is accessible
+        if (!make_pages_accessible(
+              bitmap, first_page, first_page + PAGEMAP_PAGE_SIZE))
+        {
+          PAL::error("Failed to initialise snmalloc.");
+        }
+      }
+      else
+      {
+        // Ensure bottom page is committed
+        // ASSUME: new memory is zeroed.
+        auto result = PAL::template notify_using<NoZero>(
+          pointer_align_down<OS_PAGE_SIZE>(new_body), OS_PAGE_SIZE);
+        if (!result)
+        {
+          PAL::error("Failed to initialise snmalloc.");
+        }
       }
 
       // Set up zero page
@@ -276,6 +475,9 @@ namespace snmalloc
 
       body = new_body;
       body_opt = new_body;
+
+      if constexpr (commit_on_demand)
+        accessible.store(bitmap, stl::memory_order_release);
     }
 
     template<bool has_bounds_ = has_bounds>
@@ -318,6 +520,23 @@ namespace snmalloc
     template<bool potentially_out_of_range>
     T& get_mut(address_t p)
     {
+      if constexpr (commit_on_demand)
+      {
+        auto bitmap = accessible.load(stl::memory_order_acquire);
+        // Before init, addresses the pagemap does not cover, and those whose
+        // pagemap page was never made accessible, are not snmalloc's.
+        if (SNMALLOC_UNLIKELY(bitmap == nullptr))
+          return const_cast<T&>(default_value);
+        if (SNMALLOC_UNLIKELY((p >> PAL::address_bits) != 0))
+          return const_cast<T&>(default_value);
+        T* entry = &body[p >> SHIFT];
+        if (SNMALLOC_UNLIKELY(!is_accessible(
+              bitmap,
+              (address_cast(entry) - accessible_base) / PAGEMAP_PAGE_SIZE)))
+          return const_cast<T&>(default_value);
+        return *entry;
+      }
+
       if constexpr (potentially_out_of_range)
       {
         if (SNMALLOC_UNLIKELY(body_opt == nullptr))
