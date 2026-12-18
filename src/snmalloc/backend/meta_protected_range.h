@@ -42,6 +42,9 @@ namespace snmalloc
 
     static constexpr size_t page_size_bits =
       bits::next_pow2_bits_const(PAL::page_size);
+    static_assert(
+      LocalCacheRefillBits >= page_size_bits,
+      "SNMALLOC_LOCAL_CACHE_REFILL_BITS is smaller than the page size");
 
     static constexpr size_t max_page_chunk_size_bits =
       bits::max(page_size_bits, MIN_CHUNK_BITS);
@@ -91,19 +94,20 @@ namespace snmalloc
     using ObjectRange = Pipe<
       CentralObjectRange,
       LargeBuddyRange<
-        LocalCacheSizeBits,
+        LocalCacheRefillBits,
         LocalCacheSizeBits,
         Pagemap,
         page_size_bits>,
       LogRange<5>>;
 
-    // Local caching of meta-data range
+    // Local caching of meta-data range.  Its refills come from a SubRange,
+    // which spreads each over 2^SubRangeRatioBits times the address space,
+    // so they are that much smaller than those of the object range.
+    static constexpr size_t MetaRefillBits =
+      bits::max(LocalCacheRefillBits - SubRangeRatioBits, MIN_CHUNK_BITS);
     using MetaRange = Pipe<
       CentralMetaRange,
-      LargeBuddyRange<
-        LocalCacheSizeBits - SubRangeRatioBits,
-        bits::BITS - 1,
-        Pagemap>,
+      LargeBuddyRange<MetaRefillBits, bits::BITS - 1, Pagemap>,
       SmallBuddyRange>;
 
     ObjectRange object_range;
