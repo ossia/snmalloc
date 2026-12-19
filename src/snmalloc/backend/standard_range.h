@@ -43,6 +43,9 @@ namespace snmalloc
   private:
     static constexpr size_t page_size_bits =
       bits::next_pow2_bits_const(PAL::page_size);
+    static_assert(
+      LocalCacheRefillBits >= page_size_bits,
+      "SNMALLOC_LOCAL_CACHE_REFILL_BITS is smaller than the page size");
 
   public:
     // Source for object allocations and metadata
@@ -50,7 +53,7 @@ namespace snmalloc
     using LargeObjectRange = Pipe<
       Stats,
       StaticConditionalRange<LargeBuddyRange<
-        LocalCacheSizeBits,
+        LocalCacheRefillBits,
         LocalCacheSizeBits,
         Pagemap,
         page_size_bits>>>;

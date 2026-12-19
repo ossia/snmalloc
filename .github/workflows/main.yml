@@ -105,13 +105,15 @@ jobs:
               -DSNMALLOC_USE_SELF_VENDORED_STL=ON
               -DCMAKE_CXX_COMPILER=g++-14
           # Pagemap committed on demand, with mlockall allowed so that
-          # func-pagemap_mlock runs.  On arm64 also with 64 KiB pages on the
-          # runner's 4 KiB kernel, where mmap does not align the pagemap
-          # reservation to snmalloc's page.
+          # func-pagemap_mlock runs, and 64 KiB thread cache refills.  On
+          # arm64 also with 64 KiB pages on the runner's 4 KiB kernel, where
+          # mmap does not align the pagemap reservation to snmalloc's page.
           - os: "ubuntu-24.04"
             variant: "pagemap on demand"
             build-type: Debug
-            extra-cmake-flags: "-DSNMALLOC_PAGEMAP_COMMIT_ON_DEMAND=ON"
+            extra-cmake-flags: >-
+              -DSNMALLOC_PAGEMAP_COMMIT_ON_DEMAND=ON
+              -DSNMALLOC_LOCAL_CACHE_REFILL_BITS=16
             unlimited-memlock: true
           - os: "ubuntu-24.04-arm"
             variant: "pagemap on demand, 64 KiB pages"
@@ -119,6 +121,7 @@ jobs:
             extra-cmake-flags: >-
               -DSNMALLOC_PAGEMAP_COMMIT_ON_DEMAND=ON
               -DSNMALLOC_PAGESIZE=65536
+              -DSNMALLOC_LOCAL_CACHE_REFILL_BITS=16
             unlimited-memlock: true
           # Sanitizer builds (TSan + UBSan)
           - os: "ubuntu-24.04"
