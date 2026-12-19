@@ -139,7 +139,14 @@ namespace snmalloc
 
       // Commit the page as readonly
       auto pagebase = snmalloc::bits::align_down(faulting_address, page_size);
-      VirtualAlloc((void*)pagebase, page_size, MEM_COMMIT, PAGE_READONLY);
+      if (
+        VirtualAlloc((void*)pagebase, page_size, MEM_COMMIT, PAGE_READONLY) ==
+        nullptr)
+      {
+        // Out of commit: resuming would fault again at once, forever.  Let
+        // the access violation reach the other handlers instead.
+        return EXCEPTION_CONTINUE_SEARCH;
+      }
 
       // Resume execution
       return EXCEPTION_CONTINUE_EXECUTION;

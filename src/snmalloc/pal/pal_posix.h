@@ -363,6 +363,46 @@ namespace snmalloc
     }
 
     /**
+     * Reserve address space that cannot be accessed until
+     * `make_accessible` is called on a part of it.  mlockall(MCL_CURRENT)
+     * does not populate inaccessible mappings, so a large reservation made
+     * here costs no locked memory.
+     */
+    static void* reserve_inaccessible(size_t size) noexcept
+    {
+      // mprotect works in kernel pages: a smaller `page_size` would make
+      // `make_accessible` fail on its first misaligned request.
+      long kernel_page = sysconf(_SC_PAGESIZE);
+      if (kernel_page > 0 && static_cast<size_t>(kernel_page) > OS::page_size)
+      {
+        OS::error(
+          "SNMALLOC_PAGEMAP_COMMIT_ON_DEMAND: the kernel's page size is "
+          "larger than snmalloc's (set SNMALLOC_PAGESIZE)");
+      }
+
+      void* p = mmap(
+        nullptr,
+        size,
+        PROT_NONE,
+        MAP_PRIVATE | MAP_ANONYMOUS | DefaultMMAPFlags<OS>::flags |
+          OS::extra_mmap_flags(false),
+        AnonFD<OS>::fd,
+        0);
+
+      return p != MAP_FAILED ? p : nullptr;
+    }
+
+    /**
+     * Make part of a range from `reserve_inaccessible` readable and
+     * writable.  Its pages are zero until written.
+     */
+    static bool make_accessible(void* p, size_t size) noexcept
+    {
+      SNMALLOC_ASSERT(is_aligned_block<OS::page_size>(p, size));
+      return mprotect(p, size, PROT_READ | PROT_WRITE) == 0;
+    }
+
+    /**
      * Source of Entropy
      *
      * This is a default that works on many POSIX platforms.
