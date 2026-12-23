@@ -123,6 +123,40 @@ jobs:
               -DSNMALLOC_PAGESIZE=65536
               -DSNMALLOC_LOCAL_CACHE_REFILL_BITS=16
             unlimited-memlock: true
+          # Options for real-time threads
+          - os: "ubuntu-24.04"
+            variant: "real-time"
+            build-type: Release
+            extra-cmake-flags: >-
+              -DSNMALLOC_LOCAL_CACHE_REFILL_BITS=16
+              -DSNMALLOC_REMOTE_BATCH_PROCESS_SIZE=32768
+              -DSNMALLOC_REMOTE_BATCH_COUNTS_FORWARDED=ON
+              -DSNMALLOC_CHUNK_RESERVE=ON
+              -DSNMALLOC_PRIORITY_LOCK=ON
+          - os: "ubuntu-24.04-arm"
+            variant: "real-time"
+            build-type: Debug
+            extra-cmake-flags: >-
+              -DSNMALLOC_LOCAL_CACHE_REFILL_BITS=16
+              -DSNMALLOC_REMOTE_BATCH_PROCESS_SIZE=32768
+              -DSNMALLOC_REMOTE_BATCH_COUNTS_FORWARDED=ON
+              -DSNMALLOC_CHUNK_RESERVE=ON
+              -DSNMALLOC_PRIORITY_LOCK=ON
+          - os: "ubuntu-24.04"
+            variant: "real-time, TSan + UBSan"
+            build-type: "Release"
+            extra-cmake-flags: >-
+              -DSNMALLOC_SANITIZER=undefined,thread
+              -DCMAKE_CXX_COMPILER=clang++
+              -DCMAKE_CXX_FLAGS=-stdlib="libc++ -g"
+              -DSNMALLOC_LOCAL_CACHE_REFILL_BITS=16
+              -DSNMALLOC_REMOTE_BATCH_PROCESS_SIZE=32768
+              -DSNMALLOC_REMOTE_BATCH_COUNTS_FORWARDED=ON
+              -DSNMALLOC_CHUNK_RESERVE=ON
+              -DSNMALLOC_PRIORITY_LOCK=ON
+            dependencies: "sudo apt install -y ninja-build libc++-dev"
+            test-exclude-pattern: "memcpy|external_pointer"
+            test-extra-args: "--repeat-until-fail 2"
           # Sanitizer builds (TSan + UBSan)
           - os: "ubuntu-24.04"
             variant: "TSan + UBSan"
@@ -205,6 +239,16 @@ jobs:
               -DSNMALLOC_USE_SELF_VENDORED_STL=ON
               -DCMAKE_CXX_COMPILER=clang++
             variant: "Self-vendored"
+          # Options for real-time threads
+          - os: "macos-15"
+            build-type: Release
+            extra-cmake-flags: >-
+              -DSNMALLOC_LOCAL_CACHE_REFILL_BITS=16
+              -DSNMALLOC_REMOTE_BATCH_PROCESS_SIZE=32768
+              -DSNMALLOC_REMOTE_BATCH_COUNTS_FORWARDED=ON
+              -DSNMALLOC_CHUNK_RESERVE=ON
+              -DSNMALLOC_PRIORITY_LOCK=ON
+            variant: "real-time"
           # Forward-edge uses Pointer Authentication
           - os: "macos-15"
             build-type: Release
@@ -372,6 +416,19 @@ jobs:
             extra-cmake-flags: "-DSNMALLOC_USE_SELF_VENDORED_STL=ON"
             dependencies: "choco upgrade llvm && choco install ninja"
             variant: "Self-vendored"
+            use-msbuild: false
+          # Options for real-time threads
+          - os: windows-2022
+            build-type: Release
+            cmake-config: "-G Ninja -DCMAKE_CXX_COMPILER=clang-cl"
+            extra-cmake-flags: >-
+              -DSNMALLOC_LOCAL_CACHE_REFILL_BITS=16
+              -DSNMALLOC_REMOTE_BATCH_PROCESS_SIZE=32768
+              -DSNMALLOC_REMOTE_BATCH_COUNTS_FORWARDED=ON
+              -DSNMALLOC_CHUNK_RESERVE=ON
+              -DSNMALLOC_PRIORITY_LOCK=ON
+            dependencies: "choco upgrade llvm && choco install ninja"
+            variant: "real-time"
             use-msbuild: false
     uses: ./.github/workflows/reusable-cmake-build.yml
     with:
