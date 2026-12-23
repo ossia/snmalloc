@@ -94,6 +94,17 @@ namespace snmalloc
 #endif
     ;
 
+  // Whether blocks that were delivered to the wrong allocator, which passes
+  // them on, count towards REMOTE_BATCH_LIMIT. Without it, a run of them is
+  // handled in one go whatever its length.
+  static constexpr bool REMOTE_BATCH_COUNTS_FORWARDED =
+#ifdef SNMALLOC_REMOTE_BATCH_COUNTS_FORWARDED
+    true
+#else
+    false
+#endif
+    ;
+
   // Used to configure when the backend should use thread local buddies.
   // This only basically is used to disable some buddy allocators on small
   // fixed heap scenarios like OpenEnclave.

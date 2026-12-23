@@ -431,7 +431,8 @@ namespace snmalloc
                   capptr::Alloc<RemoteMessage> msg) SNMALLOC_FAST_PATH_LAMBDA {
         auto& entry =
           Config::Backend::get_metaentry(snmalloc::address_cast(msg));
-        handle_dealloc_remote(entry, msg, need_post, domesticate, bytes_freed);
+        handle_dealloc_remote<REMOTE_BATCH_COUNTS_FORWARDED>(
+          entry, msg, need_post, domesticate, bytes_freed);
         return bytes_freed < REMOTE_BATCH_LIMIT;
       };
 
@@ -469,8 +470,11 @@ namespace snmalloc
      * deallocating locally.
      *
      * need_post will be set to true, if capacity is exceeded.
+     *
+     * bytes_returned counts blocks that are put for a forward only if
+     * CountForwarded is set.
      */
-    template<typename Domesticator_queue>
+    template<bool CountForwarded, typename Domesticator_queue>
     void handle_dealloc_remote(
       const PagemapEntry& entry,
       capptr::Alloc<RemoteMessage> msg,
@@ -512,6 +516,8 @@ namespace snmalloc
         freelist::Object::key_root,
         entry.get_slab_metadata()->as_key_tweak(),
         domesticate);
+      if constexpr (CountForwarded)
+        bytes_returned += nelem * sizeclass_full_to_size(entry.get_sizeclass());
       if (!need_post && !remote_dealloc_cache.reserve_space(entry, nelem))
       {
         need_post = true;
@@ -1402,15 +1408,16 @@ namespace snmalloc
 
       size_t bytes_flushed = 0; // Not currently used.
 
-      auto cb = [this, domesticate, &bytes_flushed](
-                  capptr::Alloc<RemoteMessage> m) {
-        // Forwarded messages are posted together after the drain, so skip
-        // per-message capacity checks and intermediate-post signalling.
-        bool need_post = true;
-        const PagemapEntry& entry =
-          Config::Backend::get_metaentry(snmalloc::address_cast(m));
-        handle_dealloc_remote(entry, m, need_post, domesticate, bytes_flushed);
-      };
+      auto cb =
+        [this, domesticate, &bytes_flushed](capptr::Alloc<RemoteMessage> m) {
+          // Forwarded messages are posted together after the drain, so skip
+          // per-message capacity checks and intermediate-post signalling.
+          bool need_post = true;
+          const PagemapEntry& entry =
+            Config::Backend::get_metaentry(snmalloc::address_cast(m));
+          handle_dealloc_remote<false>(
+            entry, m, need_post, domesticate, bytes_flushed);
+        };
 
       if constexpr (Config::Options.QueueHeadsAreTame)
       {
