@@ -50,8 +50,15 @@ namespace snmalloc
   public:
     // Source for object allocations and metadata
     // Use buddy allocators to cache locally.
+#ifdef SNMALLOC_CHUNK_RESERVE
+    using ReserveRange =
+      Pipe<Stats, ChunkReserveRange<GlobalCacheSizeBits + 3, Pagemap>>;
+#else
+    using ReserveRange = Stats;
+#endif
+
     using LargeObjectRange = Pipe<
-      Stats,
+      ReserveRange,
       StaticConditionalRange<LargeBuddyRange<
         LocalCacheRefillBits,
         LocalCacheSizeBits,
@@ -88,6 +95,23 @@ namespace snmalloc
       // Use the object range to service meta-data requests.
       return object_range;
     }
+
+#ifdef SNMALLOC_CHUNK_RESERVE
+    static constexpr bool HasChunkReserve = true;
+
+    /**
+     * This thread's stock of chunks; see ChunkReserveRange.
+     */
+    ReserveRange* chunk_reserve()
+    {
+      return object_range.template ancestor<ReserveRange>();
+    }
+
+    void release_chunk_reserve()
+    {
+      chunk_reserve()->release();
+    }
+#endif
 
     static void set_small_heap()
     {

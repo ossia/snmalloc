@@ -1472,6 +1472,11 @@ namespace snmalloc
             }
           });
       }
+#ifdef SNMALLOC_CHUNK_RESERVE
+      // The allocator goes back to the pool: its next thread may be any.
+      backend_state_ptr()->release_chunk_reserve();
+#endif
+
       // Set the remote_dealloc_cache to immediately slow path.
       remote_dealloc_cache.capacity = 0;
 

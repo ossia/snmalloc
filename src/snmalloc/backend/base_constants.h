@@ -11,6 +11,11 @@ namespace snmalloc
    */
   struct BaseLocalStateConstants
   {
+    // For local states without a reserve of chunks.
+    static constexpr bool HasChunkReserve = false;
+
+    void release_chunk_reserve() {}
+
   protected:
     // Size of requests that the global cache should use
     static constexpr size_t GlobalCacheSizeBits = 24;
