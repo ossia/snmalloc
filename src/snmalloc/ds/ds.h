@@ -12,4 +12,5 @@
 #include "pagemap.h"
 #include "pool.h"
 #include "pooled.h"
+#include "prioritylock.h"
 #include "sizeclasstable.h"
