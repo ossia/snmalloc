@@ -399,6 +399,56 @@ namespace snmalloc
     return ThreadAlloc::teardown();
   }
 
+#ifdef SNMALLOC_CHUNK_RESERVE
+  /**
+   * Keeps up to `bytes` (at most 64 MiB) of chunks for the calling thread, with
+   * their pages already touched, so that its allocations need neither the
+   * global lock nor a page fault while they last. 0 gives them back, as does
+   * the end of the thread. When they run out, allocations go to the global
+   * range as they do without a reserve. Freed chunks come back to it once they
+   * form a block that the thread's chunk cache does not keep, 2 MiB by default:
+   * a smaller reserve is only ever used once.
+   *
+   * Takes the lock and faults the pages in: call it on a real-time thread
+   * before its deadlines start. `refill_below` is the level under which
+   * refill_chunk_reserves() tops the reserve up. Returns the bytes held: 0
+   * where the configuration has no reserve, as with SNMALLOC_CHECK_CLIENT.
+   */
+  template<SNMALLOC_CONCEPT(IsConfig) Config_ = Config>
+  inline size_t reserve_chunks(size_t bytes, size_t refill_below = 0)
+  {
+    if constexpr (Config_::LocalState::HasChunkReserve)
+    {
+      // A thread has its own allocator from its first allocation on.
+      dealloc(alloc(1));
+      typename Config_::LocalState& state =
+        ThreadAlloc::get().get_backend_local_state();
+      return state.chunk_reserve()->template set_target<typename Config_::Pal>(
+        bytes, refill_below);
+    }
+    else
+    {
+      UNUSED(bytes, refill_below);
+      return 0;
+    }
+  }
+
+  /**
+   * Tops up the reserves of all threads that are below their refill level. To
+   * be called regularly by one ordinary thread, never by a real-time one.
+   * Returns the bytes supplied.
+   */
+  template<SNMALLOC_CONCEPT(IsConfig) Config_ = Config>
+  inline size_t refill_chunk_reserves()
+  {
+    if constexpr (Config_::LocalState::HasChunkReserve)
+      return Config_::LocalState::ReserveRange::template refill_all<
+        typename Config_::Pal>();
+    else
+      return 0;
+  }
+#endif
+
   template<SNMALLOC_CONCEPT(IsConfig) Config_ = Config>
   SNMALLOC_FAST_PATH_INLINE bool is_owned(void* p)
   {

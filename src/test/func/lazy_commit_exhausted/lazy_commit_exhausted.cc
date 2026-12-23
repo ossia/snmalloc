@@ -9,11 +9,12 @@
  * child exhausts before looking up an address snmalloc never registered.
  * The child must end with an access violation, quickly.
  *
- * Exits with 77 (skipped) on other platforms.
+ * Exits with 77 (skipped) on other platforms, and on 32-bit Windows, which
+ * has no address outside of the range that snmalloc covers.
  */
 #include <cstdio>
 
-#if defined(_WIN32)
+#if defined(_WIN64)
 #  include <cstdint>
 #  include <cstring>
 #  include <snmalloc/snmalloc.h>
@@ -133,7 +134,7 @@ int main(int argc, char** argv)
 #else
 int main()
 {
-  printf("Windows only: skipped\n");
+  printf("64-bit Windows only: skipped\n");
   return 77;
 }
 #endif

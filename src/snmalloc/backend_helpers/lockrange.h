@@ -22,7 +22,11 @@ namespace snmalloc
        * This is infrequently used code, a spin lock simplifies the code
        * considerably, and should never be on the fast path.
        */
+#ifdef SNMALLOC_PRIORITY_LOCK
+      PriorityLock spin_lock{};
+#else
       CombiningLock spin_lock{};
+#endif
 
     public:
       static constexpr bool Aligned = ParentRange::Aligned;
